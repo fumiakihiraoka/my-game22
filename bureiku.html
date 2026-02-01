@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>BREAK BLOCK MOBILE</title>
+    <style>
+        body { 
+            text-align: center; background-color: #331100; color: #fff; font-family: 'Arial Black', sans-serif; 
+            margin: 0; overflow: hidden; touch-action: manipulation;
+        }
+        #main-wrapper { display: flex; flex-direction: column; align-items: center; height: 100vh; justify-content: flex-start; padding-top: 10px; }
+        .game-container { position: relative; display: flex; flex-direction: row; gap: 10px; }
+        canvas { border: 5px solid #5a2d0c; background: #000; border-radius: 8px; max-height: 65vh; width: auto; }
+        
+        /* サイドパネル */
+        .side-panel { background: rgba(42, 42, 42, 0.9); padding: 10px; border-radius: 10px; border: 3px solid #5a2d0c; width: 80px; font-size: 10px; }
+        .info-box { border-bottom: 1px dashed #5a2d0c; margin-bottom: 8px; }
+        .value { font-size: 16px; color: #ffcc00; }
+
+        /* スマホ用コントローラー */
+        .controls { 
+            display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; 
+            width: 95%; max-width: 400px; padding: 15px; margin-top: auto; margin-bottom: 20px;
+        }
+        .ctrl-btn { 
+            background: rgba(255,255,255,0.1); border: 2px solid #666; color: white; 
+            padding: 20px 0; border-radius: 12px; font-size: 24px; font-weight: bold;
+            -webkit-user-select: none; user-select: none;
+        }
+        .ctrl-btn:active { background: #ff3366; transform: scale(0.95); }
+        .btn-rotate { background: rgba(0, 204, 255, 0.3); }
+        .btn-drop { background: rgba(255, 204, 0, 0.3); }
+
+        /* メニュー画面 */
+        #overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 100; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        .mode-btn { background: #444; color: white; border: none; padding: 12px; margin: 5px; width: 140px; border-radius: 5px; font-weight: bold; }
+        
+        #comboText { position: absolute; top: 30%; left: 50%; transform: translate(-50%, -50%); font-size: 40px; pointer-events: none; z-index: 10; opacity: 0; }
+        .combo-anim { animation: combo-pop 0.6s ease-out; }
+        @keyframes combo-pop { 0%{opacity:0; transform:translate(-50%,-40%) scale(0.5);} 50%{opacity:1; transform:translate(-50%,-50%) scale(1.1);} 100%{opacity:0; transform:translate(-50%,-60%) scale(1);} }
+    </style>
+</head>
+<body>
+    <div id="main-wrapper">
+        <div class="game-container">
+            <canvas id="gameCanvas" width="360" height="720"></canvas>
+            <div id="comboText"></div>
+            <div class="side-panel">
+                <div class="info-box"><div class="label">NEXT</div><canvas id="nextCanvas" width="60" height="60"></canvas></div>
+                <div class="info-box"><div class="label">SCORE</div><div id="scoreValue" class="value">0</div></div>
+                <div class="info-box"><div class="label">BEST</div><div id="bestDisplay" style="font-size:10px;"></div></div>
+            </div>
+
+            <div id="overlay">
+                <h1 style="margin:0; color:#ff3366;">BREAK BLOCK</h1>
+                <div id="menu-content" style="display:grid; grid-template-columns:1fr 1fr;">
+                    <button class="mode-btn" onclick="startGame('NORMAL')">NORMAL</button>
+                    <button class="mode-btn" onclick="startGame('HELL')" style="color:#ff5500;">HELL</button>
+                    <button class="mode-btn" onclick="startGame('SEE-THRU')" style="color:#00ccff;">SEE-THRU</button>
+                    <button class="mode-btn" onclick="startGame('EYES ONLY')" style="color:#ff3366;">EYES ONLY</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="controls">
+            <button class="ctrl-btn" onpointerdown="move(-1,0)">←</button>
+            <button class="ctrl-btn btn-rotate" onpointerdown="move(0,0,1)">↻</button>
+            <button class="ctrl-btn" onpointerdown="move(1,0)">→</button>
+            <button class="ctrl-btn" onpointerdown="gameStep()">↓</button>
+            <button class="ctrl-btn btn-drop" onpointerdown="hardDrop()">▼</button>
+            <button class="ctrl-btn" style="visibility:hidden;"></button>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById("gameCanvas"), ctx = canvas.getContext("2d");
+    const nextCtx = document.getElementById("nextCanvas").getContext("2d"), comboEl = document.getElementById("comboText");
+    const ROWS = 12, COLS = 6, SIZE = 60, COLORS = ["#FF3366", "#22FF88", "#22CCFF", "#FFCC00"];
+    let board, p1, p2, rot, score, gameActive = false, gameTimer, currentMode, nextC1, nextC2, baseSpeed, reachBlocks = [];
+
+    const highScores = JSON.parse(localStorage.getItem('breakBlockBest')) || {'NORMAL':0,'HELL':0,'SEE-THRU':0,'EYES ONLY':0};
+
+    function updateBestDisplay() {
+        let h = ""; for(let m in highScores) h += `<div>${m}:<br>${highScores[m]}</div>`;
+        document.getElementById("bestDisplay").innerHTML = h;
+    }
+    updateBestDisplay();
+
+    function drawBlock(tCtx, x, y, cCode, s = SIZE, isStatic = false) {
+        if (!cCode) return;
+        let isBelowLine = (currentMode === 'SEE-THRU' || currentMode === 'EYES ONLY') && y >= 2;
+        let colorIdx = COLORS.indexOf(cCode);
+
+        // リーチ発光
+        if (!isStatic && reachBlocks.some(b => b.x === x && b.y === y)) {
+            let pulse = (Math.sin(Date.now() / 150) + 1) / 2;
+            tCtx.save();
+            tCtx.shadowBlur = 10 + (pulse * 10); tCtx.shadowColor = "white";
+            tCtx.strokeStyle = "white"; tCtx.lineWidth = 2;
+            tCtx.strokeRect(x*s+4, y*s+4, s-8, s-8);
+            tCtx.restore();
+        }
+
+        tCtx.fillStyle = isBelowLine ? "#222" : cCode;
+        tCtx.beginPath(); tCtx.roundRect(x*s+3, y*s+3, s-6, s-6, 12); tCtx.fill();
+        
+        if (currentMode !== 'SEE-THRU' || !isBelowLine) {
+            let eY = y * s + s * 0.45;
+            tCtx.fillStyle = "white"; tCtx.beginPath();
+            tCtx.arc(x*s+s*0.3, eY, s*0.13, 0, 7); tCtx.arc(x*s+s*0.7, eY, s*0.13, 0, 7); tCtx.fill();
+            tCtx.fillStyle = "black"; tCtx.beginPath();
+            tCtx.arc(x*s+s*0.3, eY+1, s*0.06, 0, 7); tCtx.arc(x*s+s*0.7, eY+1, s*0.06, 0, 7); tCtx.fill();
+            tCtx.strokeStyle = "rgba(0,0,0,0.5)"; tCtx.lineWidth = 2;
+            if(colorIdx===0){ tCtx.moveTo(x*s+s*0.2, eY-8); tCtx.lineTo(x*s+s*0.4, eY-2); tCtx.moveTo(x*s+s*0.8, eY-8); tCtx.lineTo(x*s+s*0.6, eY-2); tCtx.stroke(); }
+            if(colorIdx===1){ tCtx.fillStyle=isBelowLine?"#222":cCode; tCtx.fillRect(x*s+s*0.2, eY-8, s*0.6, 5); }
+            if(colorIdx===2){ tCtx.beginPath(); tCtx.arc(x*s+s*0.3, eY-10, 4, 3.1, 0); tCtx.arc(x*s+s*0.7, eY-10, 4, 3.1, 0); tCtx.stroke(); }
+            if(colorIdx===3){ tCtx.beginPath(); tCtx.arc(x*s+s*0.5, eY+10, 5, 0, Math.PI); tCtx.stroke(); }
+        }
+    }
+
+    function move(dx, dy, dr = 0) {
+        if(!gameActive || !p1) return;
+        let nr = (rot + dr) % 4, nx = p1.x + dx, ny = p1.y + dy;
+        const check = (x, y, r) => {
+            const ox=[0,1,0,-1], oy=[-1,0,1,0], x2=x+ox[r], y2=y+oy[r];
+            return x>=0 && x<COLS && y<ROWS && x2>=0 && x2<COLS && y2<ROWS && (y<0 || board[y][x]===0) && (y2<0 || board[y2][x2]===0);
+        };
+        if (check(nx, ny, nr)) { p1.x = nx; p1.y = ny; rot = nr; }
+        else if (dr !== 0) { // 壁蹴り
+            if (check(nx-1, ny, nr)) { p1.x = nx-1; rot = nr; }
+            else if (check(nx+1, ny, nr)) { p1.x = nx+1; rot = nr; }
+        }
+        const ox=[0,1,0,-1], oy=[-1,0,1,0]; p2.x = p1.x+ox[rot]; p2.y = p1.y+oy[rot];
+    }
+
+    function hardDrop() { while(canMoveDown()){ p1.y++; p2.y++; } gameStep(); }
+
+    async function gameStep() {
+        if(!gameActive || !p1) return;
+        if (canMoveDown()) { p1.y++; p2.y++; }
+        else {
+            board[p1.y][p1.x] = p1.c; if(p2.y >= 0) board[p2.y][p2.x] = p2.c;
+            p1 = null; await resolveChains();
+            if(gameActive) { if(board[1][2]!==0) gameOver(); else createNewPuyo(); }
+        }
+    }
+    function canMoveDown() {
+        const ox=[0,1,0,-1], oy=[-1,0,1,0];
+        let x2=p1.x+ox[rot], y2=p1.y+oy[rot];
+        return p1.y+1 < ROWS && (p1.y+1 < 0 || board[p1.y+1][p1.x]===0) && y2+1 < ROWS && (y2+1 < 0 || board[y2+1][x2]===0);
+    }
+
+    async function resolveChains() {
+        let chain = 0;
+        while(true) {
+            let moved = false;
+            for(let x=0; x<COLS; x++) for(let y=ROWS-1; y>0; y--) if(board[y][x]===0 && board[y-1][x]!==0){ board[y][x]=board[y-1][x]; board[y-1][x]=0; moved=true; }
+            if(moved){ await new Promise(r=>setTimeout(r, 60)); continue; }
+            let erased = 0, chk = Array.from({length:ROWS},()=>Array(COLS).fill(false));
+            for(let y=0; y<ROWS; y++) for(let x=0; x<COLS; x++) {
+                if(board[y][x]!==0 && !chk[y][x]){
+                    let conn = []; findConn(x,y,board[y][x],conn,chk);
+                    if(conn.length>=4){ erased+=conn.length; conn.forEach(p=>board[p.y][p.x]=0); }
+                }
+            }
+            if(erased>0){ 
+                chain++; score += erased * 10 * chain; document.getElementById("scoreValue").innerText = score;
+                // 加速ロジック: 500点ごとに10%速く
+                let newSpeed = Math.max(100, baseSpeed - Math.floor(score/500)*50);
+                clearInterval(gameTimer); gameTimer = setInterval(gameStep, newSpeed);
+                comboEl.innerText = chain + " COMBO!"; comboEl.classList.remove("combo-anim"); void comboEl.offsetWidth; comboEl.classList.add("combo-anim");
+                await new Promise(r=>setTimeout(r,350)); continue; 
+            }
+            break;
+        }
+    }
+
+    function findConn(x,y,c,conn,chk){
+        if(x<0||x>=COLS||y<0||y>=ROWS||chk[y][x]||board[y][x]!==c) return;
+        chk[y][x]=true; conn.push({x,y});
+        [{dx:1,dy:0},{dx:-1,dy:0},{dx:0,dy:1},{dx:0,dy:-1}].forEach(d=>findConn(x+d.dx,y+d.dy,c,conn,chk));
+    }
+
+    function updateReachStatus() {
+        reachBlocks = []; if(!p1) return;
+        let chk = Array.from({length:ROWS},()=>Array(COLS).fill(false));
+        for(let y=0; y<ROWS; y++) for(let x=0; x<COLS; x++) {
+            if(board[y][x]!==0 && !chk[y][x]) {
+                let conn = []; findConn(x,y,board[y][x],conn,chk);
+                if(conn.length===3 && (board[y][x]===p1.c || board[y][x]===p2.c)) reachBlocks.push(...conn);
+            }
+        }
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        updateReachStatus();
+        for(let y=0; y<ROWS; y++) for(let x=0; x<COLS; x++) if(board[y][x]) drawBlock(ctx, x, y, board[y][x]);
+        if(gameActive && p1) { drawBlock(ctx, p1.x, p1.y, p1.c); drawBlock(ctx, p2.x, p2.y, p2.c); }
+        requestAnimationFrame(draw);
+    }
+
+    function createNewPuyo() {
+        p1 = { x: 2, y: 1, c: nextC1 }; p2 = { x: 2, y: 0, c: nextC2 }; rot = 0;
+        nextC1 = COLORS[Math.floor(Math.random()*4)]; nextC2 = COLORS[Math.floor(Math.random()*4)];
+        nextCtx.clearRect(0,0,60,60); drawBlock(nextCtx, 0.5, 0.7, nextC1, 30, true); drawBlock(nextCtx, 0.5, -0.3, nextC2, 30, true);
+    }
+
+    function gameOver() {
+        gameActive = false; clearInterval(gameTimer);
+        if (score > highScores[currentMode]) { highScores[currentMode] = score; localStorage.setItem('breakBlockBest', JSON.stringify(highScores)); updateBestDisplay(); }
+        document.getElementById("overlay").style.display="flex";
+    }
+
+    function startGame(m) {
+        currentMode=m; board=Array.from({length:ROWS},()=>Array(COLS).fill(0));
+        score=0; document.getElementById("scoreValue").innerText=0;
+        gameActive=true; document.getElementById("overlay").style.display="none";
+        nextC1=COLORS[0]; nextC2=COLORS[1]; createNewPuyo();
+        baseSpeed = m === 'HELL' ? 200 : 800;
+        clearInterval(gameTimer); gameTimer = setInterval(gameStep, baseSpeed);
+        draw();
+    }
+</script>
+</body>
+</html>
